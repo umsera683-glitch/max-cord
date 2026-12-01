@@ -70,18 +70,10 @@ let compRAF = null;
 
 // WebRTC: DTLS/SRTP é obrigatório nos browsers modernos para media tracks.
 // STUN/TURN só auxiliam NAT traversal; mídia permanece criptografada ponta a ponta quando P2P.
-const QUALITY_PRESETS = {
-  high:   { width: 1920, height: 1080, frameRate: 30, bitrate: 2800000, scale: 1 },
-  medium: { width: 1280, height: 720,  frameRate: 24, bitrate: 1200000, scale: 1.5 },
-  low:    { width: 854,  height: 480,  frameRate: 15, bitrate:  500000, scale: 2 }
-};
-
 const ICE_CONFIG = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
     {
       urls: [
@@ -94,91 +86,11 @@ const ICE_CONFIG = {
       credential: 'openrelayproject'
     }
   ],
-  iceCandidatePoolSize: 8,
+  iceCandidatePoolSize: 4,
   iceTransportPolicy: 'all',
   bundlePolicy: 'max-bundle',
   rtcpMuxPolicy: 'require'
 };
-
-function findSenderByKind(pc, kind) {
-  if (!pc) return null;
-  const transceivers = pc.getTransceivers();
-  for (const tr of transceivers) {
-    if (tr.stopped) continue;
-    if (tr.sender && tr.sender.track && tr.sender.track.kind === kind) return tr.sender;
-  }
-  for (const tr of transceivers) {
-    if (tr.stopped) continue;
-    if (tr.receiver && tr.receiver.track && tr.receiver.track.kind === kind) return tr.sender;
-  }
-  return pc.getSenders().find(s => s.track && s.track.kind === kind) || null;
-}
-
-function sortedVideoCodecs() {
-  if (!RTCRtpSender.getCapabilities) return null;
-  const caps = RTCRtpSender.getCapabilities('video');
-  if (!caps || !caps.codecs) return null;
-  const rank = (mime) => {
-    const m = String(mime || '').toLowerCase();
-    if (m === 'video/h264') return 0;
-    if (m === 'video/vp8') return 1;
-    if (m === 'video/vp9') return 2;
-    return 9;
-  };
-  return caps.codecs.slice().sort((a, b) => rank(a.mimeType) - rank(b.mimeType));
-}
-
-function preferVideoCodecs(pc) {
-  try {
-    const sorted = sortedVideoCodecs();
-    if (!sorted) return;
-    pc.getTransceivers().forEach(tr => {
-      const k = (tr.sender && tr.sender.track && tr.sender.track.kind)
-        || (tr.receiver && tr.receiver.track && tr.receiver.track.kind);
-      if (k !== 'video') return;
-      try { tr.setCodecPreferences(sorted); } catch (_) {}
-    });
-  } catch (_) {}
-}
-
-async function resetCameraZoom(track) {
-  if (!track || typeof track.getCapabilities !== 'function') return;
-  try { track.contentHint = 'motion'; } catch (_) {}
-  try {
-    const caps = track.getCapabilities();
-    if (!caps || caps.zoom == null) return;
-    // Determina zoom "mínimo útil" — só reseta se houver zoom ativo significativo (>1.05)
-    const reported = (typeof caps.zoom === 'object') ? caps.zoom : { min: 1, max: 1 };
-    const currentSettings = track.getSettings ? track.getSettings() : {};
-    const currentZoom = (currentSettings && typeof currentSettings.zoom === 'number')
-      ? currentSettings.zoom
-      : (reported.min || 1);
-    // Só mexe se estiver com zoom aplicado E houver mínimo < 1.05 (câmera normal sem zoom digital)
-    const targetMin = (reported.min != null && reported.min < 1.05) ? reported.min : 1;
-    if (currentZoom - targetMin > 0.05) {
-      try { await track.applyConstraints({ advanced: [{ zoom: targetMin }] }); } catch (_) {}
-    }
-  } catch (_) {}
-}
-
-function buildCameraConstraints() {
-  const q = QUALITY_PRESETS[streamQuality] || QUALITY_PRESETS.high;
-  const camW = { high: 1280, medium: 960, low: 640 };
-  const camH = { high: 720, medium: 540, low: 360 };
-  const w = camW[streamQuality] || 1280;
-  const h = camH[streamQuality] || 720;
-  // NÃO forçar `max` igual ao `ideal` (causa zoom/crop em alguns devices).
-  // `ideal` é o preferido; `max` permite a resolução nativa da câmera e o encoder escala.
-  return {
-    audio: false,
-    video: {
-      facingMode: { ideal: currentFacingMode },
-      width:  { ideal: w, max: Math.max(w, 1920) },
-      height: { ideal: h, max: Math.max(h, 1080) },
-      frameRate: { ideal: q.frameRate }
-    }
-  };
-}
 
 function shouldOffer(peerId) {
   return !!(myId && peerId && myId < peerId);
@@ -559,12 +471,9 @@ function setupSocketListeners() {
   });
 
   socket.on('stream-started', (data) => {
-    if (!data || !data.id || data.id === myId) return;
     const p = participants.get(data.id);
     if (p) { p.isBroadcasting = true; p.broadcastType = data.type; }
     renderParticipantsList();
-    connectToPeer(data.id);
-    ensureBroadcastPlaceholder(data.id, data.type);
   });
 
   socket.on('stream-stopped', (data) => {
@@ -579,27 +488,6 @@ function setupSocketListeners() {
     if (p) { p.hasMic = data.hasMic; p.micMuted = data.micMuted; }
     renderParticipantsList();
     if (!data.hasMic) removeMicTile(data.id);
-  });
-
-  // FIX 5: receiver descobre a qualidade que o broadcaster está usando
-  socket.on('stream-quality', (data) => {
-    if (!data || !data.id || data.id === myId) return;
-    const p = participants.get(data.id);
-    if (p) p.remoteQuality = data.quality;
-    // Atualiza label do tile para mostrar a qualidade
-    const tile = document.getElementById(`${data.id}-video`);
-    if (tile) {
-      const qLabel = { high: '1080p', medium: '720p', low: '480p' }[data.quality] || data.quality;
-      const existing = tile.querySelector('.tile-quality-badge');
-      if (existing) existing.textContent = qLabel;
-      else {
-        const badge = document.createElement('span');
-        badge.className = 'tile-quality-badge';
-        badge.textContent = qLabel;
-        const label = tile.querySelector('.stream-tile-label');
-        if (label) label.appendChild(badge);
-      }
-    }
   });
 
   socket.on('room-deleted', (data) => {
@@ -689,18 +577,6 @@ function createPeerConnection(peerId) {
   entry.pc = pc;
   entry.makingOffer = false;
   entry.ignoreOffer = false;
-  entry.iceRestarts = 0;
-
-  if (shouldOffer(peerId)) {
-    try {
-      pc.addTransceiver('audio', { direction: 'sendrecv' });
-      const vt = pc.addTransceiver('video', { direction: 'sendrecv' });
-      const sorted = sortedVideoCodecs();
-      if (sorted) {
-        try { vt.setCodecPreferences(sorted); } catch (_) {}
-      }
-    } catch (_) {}
-  }
 
   pc.onicecandidate = (e) => {
     if (e.candidate && socket) {
@@ -709,8 +585,7 @@ function createPeerConnection(peerId) {
   };
 
   pc.oniceconnectionstatechange = () => {
-    const ice = pc.iceConnectionState;
-    if (ice === 'failed' || ice === 'disconnected') {
+    if (pc.iceConnectionState === 'failed') {
       try { pc.restartIce(); } catch (_) {}
     }
   };
@@ -718,47 +593,37 @@ function createPeerConnection(peerId) {
   pc.onconnectionstatechange = () => {
     const state = pc.connectionState;
     if (state === 'connected') {
-      entry.iceRestarts = 0;
+      // Quando a conexão estabiliza, reenvia tracks locais.
+      // Corrige: quem entra depois não ouve quem já estava transmitindo.
       setTimeout(() => {
         if (peers.get(peerId) && peers.get(peerId).pc === pc) {
           addLocalTracksToPeer(pc);
-          optimizeAllVideoSenders();
         }
       }, 200);
     }
     if (state === 'failed') {
       try { pc.restartIce(); } catch (_) {}
-      entry.iceRestarts = (entry.iceRestarts || 0) + 1;
       setTimeout(() => {
         if (peers.get(peerId) && peers.get(peerId).pc === pc && pc.connectionState === 'failed') {
-          if (entry.iceRestarts < 4) createPeerConnection(peerId);
+          createPeerConnection(peerId);
         }
-      }, 1200);
+      }, 1500);
     }
   };
 
   pc.onnegotiationneeded = async () => {
-    const tryOffer = async (tries) => {
-      if (!pcIsUsable(pc) || peers.get(peerId) !== entry || entry.pc !== pc) return;
-      if (pc.signalingState !== 'stable') {
-        if (tries < 12) setTimeout(() => tryOffer(tries + 1), 180);
-        return;
+    try {
+      if (pc.signalingState !== 'stable') return;
+      entry.makingOffer = true;
+      await pc.setLocalDescription(await pc.createOffer());
+      if (socket) socket.emit('offer', { targetId: peerId, sdp: pc.localDescription });
+    } catch (err) {
+      if (!String(err && err.message).includes('InvalidStateError')) {
+        console.error('onnegotiationneeded:', err);
       }
-      try {
-        entry.makingOffer = true;
-        await pc.setLocalDescription(await pc.createOffer());
-        if (socket && peers.get(peerId) && peers.get(peerId).pc === pc) {
-          socket.emit('offer', { targetId: peerId, sdp: pc.localDescription });
-        }
-      } catch (err) {
-        if (!String(err && err.message).includes('InvalidStateError')) {
-          console.error('onnegotiationneeded:', err);
-        }
-      } finally {
-        entry.makingOffer = false;
-      }
-    };
-    tryOffer(0);
+    } finally {
+      entry.makingOffer = false;
+    }
   };
 
   pc.ontrack = (e) => handleRemoteTrack(peerId, e);
@@ -767,30 +632,10 @@ function createPeerConnection(peerId) {
   return pc;
 }
 
-function attachTrackToPeer(pc, track, stream) {
-  if (!pc || !track) return;
-  const sender = findSenderByKind(pc, track.kind);
-  if (sender) {
-    if (sender.track !== track) {
-      sender.replaceTrack(track).then(() => {
-        if (track.kind === 'video') optimizeVideoSender(sender);
-      }).catch(err => console.error('replaceTrack:', err));
-    } else if (track.kind === 'video') {
-      optimizeVideoSender(sender);
-    }
-    return;
-  }
-  try {
-    const added = pc.addTrack(track, stream);
-    if (track.kind === 'video') optimizeVideoSender(added);
-  } catch (err) {
-    console.error('addTrack:', err);
-  }
-}
-
 function addLocalTracksToPeer(pc) {
   if (!pc || !pcIsUsable(pc)) return;
   const videoTrack = getCurrentVideoTrack();
+  // Usa o áudio da transmissão (tela/sistema), não só o microfone
   const audioTrack = getOutboundAudioTrack();
   if (!videoTrack && !audioTrack) return;
 
@@ -798,55 +643,75 @@ function addLocalTracksToPeer(pc) {
   if (videoTrack) ls.addTrack(videoTrack);
   if (audioTrack) ls.addTrack(audioTrack);
 
-  ls.getTracks().forEach(track => attachTrackToPeer(pc, track, ls));
+  ls.getTracks().forEach(track => {
+    const sender = pc.getSenders().find(s => s.track && s.track.kind === track.kind);
+    if (sender) {
+      if (sender.track !== track) {
+        sender.replaceTrack(track).catch(err => console.error('replaceTrack:', err));
+      }
+    } else {
+      try {
+        pc.addTrack(track, ls);
+      } catch (err) {
+        console.error('addTrack:', err);
+      }
+    }
+    if (track.kind === 'video') {
+      const vs = pc.getSenders().find(s => s.track === track || (s.track && s.track.kind === 'video'));
+      if (vs) optimizeVideoSender(vs);
+    }
+  });
 }
 
 function replaceVideoTrackInPeer(pc, newTrack) {
-  if (!pc || !newTrack) return;
+  const senders = pc.getSenders();
+  const sender = senders.find(s => s.track && s.track.kind === 'video');
+  if (sender) {
+    sender.replaceTrack(newTrack).then(() => optimizeVideoSender(sender)).catch(err => console.error('replaceVideoTrack:', err));
+    return;
+  }
+  const audioSender = senders.find(s => s.track && s.track.kind === 'audio');
   const ls = new MediaStream([newTrack]);
-  const audioSender = findSenderByKind(pc, 'audio');
   if (audioSender && audioSender.track) ls.addTrack(audioSender.track);
-  attachTrackToPeer(pc, newTrack, ls);
+  const added = pc.addTrack(newTrack, ls);
+  optimizeVideoSender(added);
 }
 
 function replaceAudioTrackInPeer(pc, newTrack) {
-  if (!pc || !newTrack) return;
-  const ls = new MediaStream([newTrack]);
-  const videoSender = findSenderByKind(pc, 'video');
-  if (videoSender && videoSender.track) ls.addTrack(videoSender.track);
-  attachTrackToPeer(pc, newTrack, ls);
-}
-
-function optimizeAllVideoSenders() {
-  for (const [, entry] of peers) {
-    if (!entry.pc) continue;
-    const vs = findSenderByKind(entry.pc, 'video');
-    if (vs) optimizeVideoSender(vs);
+  const senders = pc.getSenders();
+  const as = senders.find(s => s.track && s.track.kind === 'audio');
+  if (as) {
+    as.replaceTrack(newTrack).catch(err => console.error('replaceAudioTrack:', err));
+  } else {
+    const videoSender = senders.find(s => s.track && s.track.kind === 'video');
+    const ls = new MediaStream([newTrack]);
+    if (videoSender && videoSender.track) ls.addTrack(videoSender.track);
+    pc.addTrack(newTrack, ls);
   }
 }
 
 async function optimizeVideoSender(sender) {
   if (!sender || typeof sender.getParameters !== 'function') return;
-  const apply = async () => {
-    try {
-      const params = sender.getParameters();
-      if (!params.encodings || !params.encodings.length) params.encodings = [{}];
-      const q = QUALITY_PRESETS[streamQuality] || QUALITY_PRESETS.high;
-      const n = Math.max(1, peers.size);
-      let br = q.bitrate || 2500000;
-      if (n > 2) br = Math.round(br / Math.sqrt(n / 2));
-      params.encodings[0].maxBitrate = br;
-      params.encodings[0].maxFramerate = q.frameRate || 30;
-      params.encodings[0].scaleResolutionDownBy = (q.scale && q.scale > 1) ? q.scale : 1;
-      params.degradationPreference = isScreenSharing ? 'maintain-framerate' : 'balanced';
-      await sender.setParameters(params);
-      return true;
-    } catch (_) {
-      return false;
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+    const q = (typeof QUALITY_PRESETS !== 'undefined' && QUALITY_PRESETS[streamQuality])
+      ? QUALITY_PRESETS[streamQuality]
+      : { bitrate: 2500000, frameRate: 30, scale: 1 };
+    const n = Math.max(1, peers.size);
+    // Bitrate conforme qualidade escolhida; divide levemente com muitos peers
+    let br = q.bitrate || 2500000;
+    if (n > 2) br = Math.round(br / Math.sqrt(n / 2));
+    params.encodings[0].maxBitrate = br;
+    params.encodings[0].maxFramerate = q.frameRate || 30;
+    if (q.scale && q.scale > 1) {
+      params.encodings[0].scaleResolutionDownBy = q.scale;
+    } else {
+      params.encodings[0].scaleResolutionDownBy = 1;
     }
-  };
-  const ok = await apply();
-  if (!ok) setTimeout(apply, 400);
+    params.degradationPreference = isScreenSharing ? 'maintain-framerate' : 'balanced';
+    await sender.setParameters(params);
+  } catch (_) {}
 }
 
 async function handleOffer(fromId, sdp) {
@@ -865,7 +730,6 @@ async function handleOffer(fromId, sdp) {
     }
 
     await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-    preferVideoCodecs(pc);
     flushIce(fromId, pc);
     addLocalTracksToPeer(pc);
     await pc.setLocalDescription(await pc.createAnswer());
@@ -918,15 +782,20 @@ function handleRemoteTrack(peerId, event) {
   if (peerId === myId) return;
 
   const entry = getPeerEntry(peerId);
-  const canonical = entry.streams.get('remote') || new MediaStream();
-  if (!canonical.getTracks().includes(event.track)) {
-    try { canonical.addTrack(event.track); } catch (_) {}
+  let stream = event.streams && event.streams[0];
+  if (!stream) {
+    stream = entry.streams.get('remote') || new MediaStream();
+    if (!stream.getTracks().includes(event.track)) stream.addTrack(event.track);
+    entry.streams.set('remote', stream);
+  } else {
+    entry.streams.set(stream.id, stream);
+    // Garantir track no stream canônico do peer
+    const canonical = entry.streams.get('remote') || new MediaStream();
+    if (!canonical.getTracks().includes(event.track)) {
+      try { canonical.addTrack(event.track); } catch (_) {}
+    }
+    entry.streams.set('remote', canonical);
   }
-  entry.streams.set('remote', canonical);
-  if (event.streams && event.streams[0]) {
-    entry.streams.set(event.streams[0].id, event.streams[0]);
-  }
-  const stream = canonical;
 
   event.track.addEventListener('unmute', () => {
     if (event.track.kind === 'video') upsertVideoTile(peerId, stream);
@@ -997,66 +866,6 @@ function ensureRemoteAudioElement(peerId, stream) {
   }
   applyPeerVolume(peerId);
   audio.play().catch(() => {});
-  // FIX 4: o autoplay pode ser bloqueado na entrada — agendar retries
-  // que tocam após qualquer interação ou após pequeno delay (browsers
-  // costumam desbloquear quando o usuário interage com a página).
-  scheduleAudioAutoplayRetry(peerId);
-}
-
-/** Tenta tocar o <audio> remoto várias vezes para vencer autoplay-restricted. */
-const _audioRetryMap = new Map();
-function scheduleAudioAutoplayRetry(peerId) {
-  if (_audioRetryMap.has(peerId)) return;
-  let attempts = 0;
-  const MAX = 8;
-  const tick = () => {
-    const audio = document.getElementById(`remote-audio-${peerId}`);
-    if (!audio) { _audioRetryMap.delete(peerId); return; }
-    // Já está tocando? Ôtimo, fim.
-    if (!audio.paused && audio.currentTime > 0) {
-      _audioRetryMap.delete(peerId);
-      return;
-    }
-    attempts++;
-    audio.muted = isAudioMuted || getPeerVolume(peerId) <= 0;
-    audio.volume = isAudioMuted ? 0 : getPeerVolume(peerId);
-    const p = audio.play();
-    if (p && p.then) {
-      p.then(() => {
-        _audioRetryMap.delete(peerId);
-      }).catch(() => {
-        if (attempts >= MAX) { _audioRetryMap.delete(peerId); return; }
-        // Tenta de novo: cresce delay exponencial até ~3s
-        const delay = Math.min(3000, 250 * Math.pow(1.5, attempts));
-        setTimeout(tick, delay);
-      });
-    } else {
-      _audioRetryMap.delete(peerId);
-    }
-  };
-  _audioRetryMap.set(peerId, true);
-  // Primeira tentativa em 800ms — dá tempo do WebRTC handshake terminar
-  setTimeout(tick, 800);
-}
-
-// FIX 4 (parte 2): quando o usuário interagir com a página, tentar
-// desmutar todos os áudios remotos — costuma desbloquear o autoplay.
-function nudgeRemoteAudioOnUserGesture() {
-  document.querySelectorAll('audio[id^="remote-audio-"]').forEach(a => {
-    if (a.paused) {
-      a.muted = false;
-      a.play().catch(() => {});
-    }
-  });
-  // Também desmutar vídeos remotos com áudio track
-  document.querySelectorAll('#streams-grid video').forEach(v => {
-    const tile = v.closest('.stream-tile');
-    if (!tile || !tile.dataset.peerId || tile.dataset.peerId === myId) return;
-    if (v.paused || v.muted) {
-      v.muted = false;
-      v.play().catch(() => {});
-    }
-  });
 }
 
 function removeRemoteAudioElement(peerId) {
@@ -1198,9 +1007,7 @@ function bindVideoPlayback(video, stream, peerId) {
       }).catch(() => {});
     });
 
-  setTimeout(() => {
-    if (video.videoWidth > 0) reveal();
-  }, 2500);
+  setTimeout(() => { if (video.style.opacity !== '1') reveal(); }, 2500);
 }
 
 // Mostra overlay "🔊 Clique para ouvir" no tile
@@ -1256,54 +1063,6 @@ function tryUnmuteVideo(video, peerId) {
   }
 }
 
-function ensureBroadcastPlaceholder(peerId, type) {
-  if (!peerId || peerId === myId) return;
-  const tileId = `${peerId}-video`;
-  let tile = document.getElementById(tileId);
-
-  if (tile) {
-    tile.classList.toggle('type-camera', type === 'camera');
-    tile.classList.toggle('type-screen', type !== 'camera');
-    const p = participants.get(peerId);
-    updateTileLabel(tile, p ? p.name : 'Remoto', type || 'screen');
-    return;
-  }
-
-  // Cria placeholder SEM <video> (só spinner) — evita tela preta
-  // quando o tile é renderizado antes do track remoto chegar via WebRTC.
-  tile = document.createElement('div');
-  tile.id = tileId;
-  tile.className = 'stream-tile ' + (type === 'camera' ? 'type-camera' : 'type-screen');
-  tile.dataset.peerId = peerId;
-  tile.addEventListener('click', () => makeTileFullscreen(tile));
-  attachTileVolumeControls(tile, peerId);
-
-  const loader = document.createElement('div');
-  loader.className = 'tile-loader';
-  const p0 = participants.get(peerId);
-  const whoName = (p0 && p0.name) || 'participante';
-  loader.innerHTML = `
-    <div class="tile-loader-spinner"></div>
-    <span class="tile-loader-text">Conectando com ${whoName}…</span>`;
-  tile.appendChild(loader);
-
-  const label = document.createElement('div');
-  label.className = 'stream-tile-label';
-  tile.appendChild(label);
-
-  const p = participants.get(peerId);
-  updateTileLabel(tile, (p && p.name) || 'Remoto', type || 'screen');
-
-  // Marca o tile como "pendente" — quando o track chegar, upsertVideoTile
-  // adicionará o <video> real e esconderá o loader.
-  tile.dataset.placeholder = '1';
-
-  document.getElementById('streams-grid').appendChild(tile);
-  tiles.set(tileId, tile);
-  hideNoStream();
-  updateGridClass();
-}
-
 function upsertVideoTile(peerId, stream) {
   const tileId = `${peerId}-video`;
   let tile = document.getElementById(tileId);
@@ -1338,17 +1097,10 @@ function upsertVideoTile(peerId, stream) {
     hideNoStream();
     updateGridClass();
   } else {
-    // FIX 2: tile pode existir só como placeholder (criado por ensureBroadcastPlaceholder
-    // antes da track chegar). Se ainda não tem <video>, criar agora sem loader novo.
-    let video = tile.querySelector('video');
-    if (!video) {
-      video = document.createElement('video');
-      video.style.opacity = '0';
-      tile.appendChild(video);
-    }
-    if (video.srcObject !== stream) {
+    const video = tile.querySelector('video');
+    if (video && video.srcObject !== stream) {
       bindVideoPlayback(video, stream, peerId);
-    } else {
+    } else if (video) {
       video.play().catch(() => {});
       if (video.videoWidth > 0) revealVideoEl(video);
     }
@@ -1359,8 +1111,6 @@ function upsertVideoTile(peerId, stream) {
   const type = (p && p.broadcastType) || 'screen';
   tile.classList.toggle('type-camera', type === 'camera');
   tile.classList.toggle('type-screen', type !== 'camera');
-  tile.classList.remove('audio-only');
-  tile.removeAttribute('data-placeholder');
   updateTileLabel(tile, name, type);
   applyPeerVolume(peerId);
 }
@@ -1711,9 +1461,27 @@ async function toggleMic() {
 
 async function startCamera() {
   try {
-    cameraStream = await navigator.mediaDevices.getUserMedia(buildCameraConstraints());
-    const camTrack = cameraStream.getVideoTracks()[0];
-    if (camTrack) await resetCameraZoom(camTrack);
+    const q = QUALITY_PRESETS[streamQuality] || QUALITY_PRESETS.high;
+    const constraints = isMobile()
+      ? {
+          video: {
+            facingMode:  currentFacingMode,
+            width:       { ideal: Math.min(q.width, 640) },
+            height:      { ideal: Math.min(q.height, 480) },
+            frameRate:   { ideal: q.frameRate }
+          },
+          audio: false
+        }
+      : {
+          video: {
+            width:     { ideal: q.width },
+            height:    { ideal: q.height },
+            frameRate: { ideal: q.frameRate }
+          },
+          audio: false
+        };
+
+    cameraStream = await navigator.mediaDevices.getUserMedia(constraints);
     isCameraOn = true;
 
     // Garantir mic ativo e enviado para todos os peers
@@ -1734,7 +1502,6 @@ async function startCamera() {
     socket.emit('stream-started', { type: isScreenSharing ? 'screen' : 'camera', hasAudio: !!micStream });
     updateSelfPreview();
     updateToolbarUI();
-    applyStreamQuality({ restartCamera: false }).catch(() => {});
     // Mostrar botão de flip só no mobile com câmera ativa
     if (isMobile()) {
       document.getElementById('btn-flip-camera').classList.remove('hidden');
@@ -1775,13 +1542,12 @@ async function stopCamera() {
 }
 
 async function acquireDisplayMedia() {
-  const q = QUALITY_PRESETS[streamQuality] || QUALITY_PRESETS.high;
   const attempts = [
     {
       video: {
-        frameRate: { ideal: q.frameRate, max: 30 },
-        width: { ideal: q.width, max: q.width },
-        height: { ideal: q.height, max: q.height }
+        frameRate: { ideal: 24, max: 30 },
+        width: { ideal: 1920, max: 1920 },
+        height: { ideal: 1080, max: 1080 }
       },
       audio: true,
       systemAudio: 'include',
@@ -1789,7 +1555,6 @@ async function acquireDisplayMedia() {
       surfaceSwitching: 'include',
       monitorTypeSurfaces: 'include'
     },
-    { video: { frameRate: { ideal: q.frameRate }, width: { max: q.width }, height: { max: q.height } }, audio: true },
     { video: { frameRate: { ideal: 24 } }, audio: true },
     { video: true, audio: false }
   ];
@@ -1847,7 +1612,6 @@ async function startScreenShare() {
     socket.emit('stream-started', { type: 'screen', hasAudio: !!audioTrackToSend });
     updateSelfPreview();
     updateToolbarUI();
-    applyStreamQuality({ restartCamera: false }).catch(() => {});
     showToast('Compartilhamento de tela iniciado', 'success');
   } catch (err) {
     isScreenSharing = false;
@@ -2038,12 +1802,10 @@ function updateSelfPreview() {
   if (isCameraOn && cameraStream) {
     video.srcObject = cameraStream;
     tile.className = 'stream-tile type-camera';
-    video.classList.toggle('mirror-cam', currentFacingMode === 'user');
     updateTileLabel(tile, myName + ' (você)', 'camera');
   } else if (isScreenSharing && screenStream) {
     video.srcObject = screenStream;
     tile.className = 'stream-tile type-screen';
-    video.classList.remove('mirror-cam');
     updateTileLabel(tile, myName + ' (você)', 'screen');
   }
   video.play().catch(() => {});
@@ -2184,7 +1946,6 @@ function enterRoom(roomId, rName, owner) {
 
   updateParticipantCount();
   renderParticipantsList();
-  updateToolbarUI();
 
   for (const [pid] of participants) {
     if (pid === myId) continue;
@@ -2398,10 +2159,12 @@ function updateToolbarUI() {
   btnAudio.className = `toolbar-btn ${isAudioMuted ? 'muted-audio' : 'active-audio'}`;
   btnAudio.querySelector('.btn-label').textContent = isAudioMuted ? 'Mudo' : 'Áudio';
 
+  // Qualidade só aparece quando transmitindo TELA (não câmera)
   const qualityWrap = document.getElementById('quality-select-wrap');
   if (qualityWrap) {
-    qualityWrap.classList.remove('hidden');
-    qualityWrap.classList.toggle('broadcasting', !!(isScreenSharing || isCameraOn));
+    const showQ = !!isScreenSharing;
+    qualityWrap.classList.toggle('hidden', !showQ);
+    qualityWrap.classList.toggle('broadcasting', showQ);
   }
 }
 
@@ -3365,9 +3128,18 @@ async function flipCamera() {
     // Parar stream atual
     cameraStream.getTracks().forEach(t => t.stop());
 
-    cameraStream = await navigator.mediaDevices.getUserMedia(buildCameraConstraints());
+    const constraints = {
+      video: {
+        facingMode: currentFacingMode,
+        width:  { ideal: streamQuality === 'high' ? 1280 : streamQuality === 'medium' ? 720 : 480 },
+        height: { ideal: streamQuality === 'high' ? 720  : streamQuality === 'medium' ? 480 : 360 },
+        frameRate: { ideal: streamQuality === 'low' ? 15 : 30 }
+      },
+      audio: false
+    };
+
+    cameraStream = await navigator.mediaDevices.getUserMedia(constraints);
     const newVideoTrack = cameraStream.getVideoTracks()[0];
-    if (newVideoTrack) await resetCameraZoom(newVideoTrack);
 
     // Substituir nos peers
     replaceVideoInAllPeers(newVideoTrack);
@@ -3508,76 +3280,56 @@ async function toggleNoiseSuppression() {
 
 // ==================== QUALIDADE DE TRANSMISSÃO ====================
 
-async function applyStreamQuality(opts) {
-  const restartCamera = !opts || opts.restartCamera !== false;
-  const q = QUALITY_PRESETS[streamQuality] || QUALITY_PRESETS.high;
+const QUALITY_PRESETS = {
+  high:   { width: 1920, height: 1080, frameRate: 30, bitrate: 2800000, scale: 1 },
+  medium: { width: 1280, height: 720,  frameRate: 24, bitrate: 1200000, scale: 1.5 },
+  low:    { width: 854,  height: 480,  frameRate: 15, bitrate:  450000, scale: 2.5 }
+};
 
-  if (restartCamera && isCameraOn && cameraStream) {
-    try {
-      const old = cameraStream;
-      const neu = await navigator.mediaDevices.getUserMedia(buildCameraConstraints());
-      cameraStream = neu;
-      old.getTracks().forEach(t => t.stop());
-      const nt = cameraStream.getVideoTracks()[0];
-      if (nt) {
-        await resetCameraZoom(nt);
-        broadcastVideoTrack(getCurrentVideoTrack() || nt);
-      }
-      if (isScreenSharing && isCameraOn) {
-        stopComposite();
-        const mixed = getCurrentVideoTrack();
-        if (mixed) broadcastVideoTrack(mixed);
-      }
-      updateSelfPreview();
-    } catch (_) {
-      try {
-        const vt = cameraStream.getVideoTracks()[0];
-        if (vt) {
-          await vt.applyConstraints({
-            width: { ideal: q.width, max: q.width },
-            height: { ideal: q.height, max: q.height },
-            frameRate: { ideal: q.frameRate, max: 30 }
-          });
-          await resetCameraZoom(vt);
-        }
-      } catch (__) {}
-    }
-  }
-
-  if (isScreenSharing && screenStream) {
-    try {
-      const vt = screenStream.getVideoTracks()[0];
-      if (vt) {
-        await vt.applyConstraints({
-          width: { ideal: q.width, max: q.width },
-          height: { ideal: q.height, max: q.height },
-          frameRate: { ideal: q.frameRate, max: q.frameRate }
-        });
-      }
-    } catch (_) {}
-  }
-
-  optimizeAllVideoSenders();
-  setTimeout(() => optimizeAllVideoSenders(), 600);
-}
+// ==================== SELECT DE QUALIDADE (inline na toolbar) ====================
 
 document.getElementById('quality-select').addEventListener('change', async (e) => {
   streamQuality = e.target.value;
   try { localStorage.setItem('mc_quality', streamQuality); } catch (_) {}
-  const label = e.target.options[e.target.selectedIndex]
-    ? e.target.options[e.target.selectedIndex].text
-    : streamQuality;
-  // Notifica os peers sobre a nova qualidade (UI badge + feedback)
-  if (socket && currentRoomId) {
-    socket.emit('stream-quality', { quality: streamQuality });
-  }
-  if (isCameraOn || isScreenSharing) {
-    await applyStreamQuality();
-    showToast(`Qualidade: ${label}`, 'success');
+
+  const q = QUALITY_PRESETS[streamQuality];
+  if (!q) return;
+
+  // Qualidade só afeta transmissão de TELA (bitrate + scale no WebRTC)
+  if (isScreenSharing) {
+    let applied = 0;
+    for (const [, entry] of peers) {
+      if (!entry.pc) continue;
+      const vs = entry.pc.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (vs) {
+        await optimizeVideoSenderWithPreset(vs, q);
+        applied++;
+      }
+    }
+    // Tenta ajustar frameRate da track de tela (nem sempre o browser aceita)
+    try {
+      const vt = screenStream && screenStream.getVideoTracks()[0];
+      if (vt) {
+        await vt.applyConstraints({ frameRate: { ideal: q.frameRate, max: q.frameRate } });
+      }
+    } catch (_) {}
+    showToast(`Qualidade da tela: ${e.target.options[e.target.selectedIndex].text}`, 'success');
   } else {
-    showToast(`Qualidade salva: ${label} (vale na próxima transmissão)`, 'info');
+    showToast('Qualidade só se aplica ao compartilhar tela', 'info');
   }
 });
+
+async function optimizeVideoSenderWithPreset(sender, q) {
+  if (!sender || typeof sender.getParameters !== 'function') return;
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+    params.encodings[0].maxBitrate = q.bitrate;
+    params.encodings[0].maxFramerate = q.frameRate;
+    params.encodings[0].scaleResolutionDownBy = (q.scale && q.scale > 1) ? q.scale : 1;
+    await sender.setParameters(params);
+  } catch (_) {}
+}
 
 function openQualityModal(type) {
   pendingStreamType = type;
@@ -3715,22 +3467,6 @@ function setupMobileInstallButton() {
   });
 
   setupMobileInstallButton();
-
-  // FIX 4 (wire-up): primeira interação do usuário → tenta destravar
-  // todos os áudios remotos. Autoplay costuma restringir até o usuário
-  // clicar/tocar/pressionar algo na página.
-  let _nudgeBound = false;
-  const bindNudge = () => {
-    if (_nudgeBound) return;
-    _nudgeBound = true;
-    document.addEventListener('pointerdown', nudgeRemoteAudioOnUserGesture, { once: false, passive: true });
-    document.addEventListener('keydown',      nudgeRemoteAudioOnUserGesture, { once: false });
-    document.addEventListener('touchstart',   nudgeRemoteAudioOnUserGesture, { once: false, passive: true });
-  };
-  // Espera entrar na sala ou ter peers remotos para economizar handler
-  const origJoinRoom = window.joinRoom;
-  // bind Nudge já no carregamento — custa pouco e pode prevenir tela-preta de áudio
-  bindNudge();
 
   // Service worker (PWA)
   if ('serviceWorker' in navigator) {
