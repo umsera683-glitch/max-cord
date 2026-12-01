@@ -57,8 +57,13 @@ const ALLOWED_ORIGINS = [
 const io = new Server(server, {
   cors: {
     origin: (origin, cb) => {
-      // Permite sem origin (apps mobile/desktop nativos) e origens conhecidas
       if (!origin || ALLOWED_ORIGINS.includes(origin)) return cb(null, true);
+      if (process.env.CORS_ORIGIN && origin === process.env.CORS_ORIGIN) return cb(null, true);
+      try {
+        const host = new URL(origin).hostname;
+        if (host === 'localhost' || host === '127.0.0.1') return cb(null, true);
+        if (host.endsWith('.onrender.com') || host.endsWith('.netlify.app')) return cb(null, true);
+      } catch (_) {}
       cb(new Error('Origem não permitida: ' + origin));
     },
     methods: ['GET', 'POST']
@@ -114,6 +119,12 @@ app.use((req, res, next) => {
 app.use(cors({
   origin: (origin, cb) => {
     if (!origin || ALLOWED_ORIGINS.includes(origin)) return cb(null, true);
+    if (process.env.CORS_ORIGIN && origin === process.env.CORS_ORIGIN) return cb(null, true);
+    try {
+      const host = new URL(origin).hostname;
+      if (host === 'localhost' || host === '127.0.0.1') return cb(null, true);
+      if (host.endsWith('.onrender.com') || host.endsWith('.netlify.app')) return cb(null, true);
+    } catch (_) {}
     cb(new Error('Origem não permitida'));
   },
   methods: ['GET', 'POST']
@@ -480,6 +491,23 @@ io.on('connection', (socket) => {
     const p = room.participants.get(socket.id);
     if (p) { p.isBroadcasting = false; p.broadcastType = null; }
     socket.to(socket.roomId).emit('stream-stopped', { id: socket.id });
+  });
+
+  // FIX 5 (server-side): repassar qualidade do broadcaster para os peers
+  // — eles podem mostrar badge e tomar decisões de UI (futuro: ajustar
+  // receiver-side buffering). Não afeta SDP (encoder já está configurado
+  // pelo próprio broadcaster via setParameters).
+  const ALLOWED_Q = ['high', 'medium', 'low'];
+  socket.on('stream-quality', (data) => {
+    const room = rooms.get(socket.roomId);
+    if (!room) return;
+    const quality = sanitizeStr((data || {}).quality || '', 10);
+    if (!ALLOWED_Q.includes(quality)) return;
+    const p = room.participants.get(socket.id);
+    if (p) p.streamQuality = quality;
+    socket.to(socket.roomId).emit('stream-quality', {
+      id: socket.id, quality
+    });
   });
 
   socket.on('mic-update', (data) => {
