@@ -43,6 +43,9 @@ function httpsPostJson(urlStr, bodyObj, timeoutMs, extraHeaders) {
 const app    = express();
 const server = http.createServer(app);
 
+// Confiar no proxy reverso (Render/Nginx) para rate-limit por IP real
+app.set('trust proxy', 1);
+
 const PORT = process.env.PORT || 8080;
 
 // Origens permitidas (o próprio Render + localhost p/ dev)
@@ -75,13 +78,13 @@ app.use(helmet({
     directives: {
       defaultSrc:     ["'self'"],
       baseUri:        ["'self'"],
-      scriptSrc:      ["'self'", "'unsafe-inline'", 'https://cdn.tailwindcss.com', 'https://cdn.socket.io'],
-      styleSrc:       ["'self'", "'unsafe-inline'", 'https://cdn.tailwindcss.com'],
+      scriptSrc:      ["'self'", "'unsafe-inline'", 'https://cdn.socket.io'],
+      styleSrc:       ["'self'", "'unsafe-inline'"],
       connectSrc:     ["'self'", 'https://max-cord.onrender.com', 'wss://max-cord.onrender.com',
                        'https://cdn.socket.io', 'wss://cdn.socket.io',
                        'https://stun.l.google.com', 'https://stun1.l.google.com',
                        'https://stun2.l.google.com', 'https://stun3.l.google.com',
-                       'https://stun.cloudflare.com'],
+                       'https://stun4.l.google.com', 'https://stun.cloudflare.com'],
       mediaSrc:       ["'self'", 'blob:', 'mediastream:'],
       imgSrc:         ["'self'", 'data:', 'blob:', 'https:'],
       workerSrc:      ["'self'", 'blob:'],
@@ -307,6 +310,9 @@ io.on('connection', (socket) => {
   // ---------- Redefinir senha ----------
   socket.on('reset-password', (data, callback) => {
     if (typeof callback !== 'function') return;
+    if (!checkSocketRate(socket.id, 'reset-password', 5, 60000)) {
+      return callback({ success: false, message: 'Muitas tentativas. Aguarde 1 minuto.' });
+    }
     const roomId      = sanitizeStr((data || {}).roomId, 12).toUpperCase();
     const ownerName   = sanitizeStr((data || {}).ownerName, 20);
     const newPassword = sanitizeStr((data || {}).newPassword, 60);
@@ -322,6 +328,7 @@ io.on('connection', (socket) => {
     room.password    = newPassword ? bcrypt.hashSync(newPassword, 10) : null;
     room.hasPassword = !!newPassword;
     callback({ success: true });
+    broadcastRoomList();
   });
 
   // ---------- Criar sala ----------
@@ -358,7 +365,7 @@ io.on('connection', (socket) => {
 
     room.participants.set(socket.id, {
       name: userName, isOwner: true,
-      isBroadcasting: false, broadcastType: null,
+      isBroadcasting: false, broadcastType: null, hasAudio: false,
       hasMic: false, micMuted: true,
       photoUrl: photoUrl,
       termsAccepted: termsAccepted
@@ -368,7 +375,7 @@ io.on('connection', (socket) => {
     socket.join(roomId);
     socket.roomId = roomId;
 
-    callback({ success: true, roomId, isOwner: true });
+    callback({ success: true, roomId, isOwner: true, hasPassword: room.hasPassword });
     broadcastRoomList();
     console.log(`[Sala] ${roomId} criada por ${userName}`);
   });
@@ -413,7 +420,7 @@ io.on('connection', (socket) => {
 
     room.participants.set(socket.id, {
       name: userName, isOwner: joiningAsOwner,
-      isBroadcasting: false, broadcastType: null,
+      isBroadcasting: false, broadcastType: null, hasAudio: false,
       hasMic: false, micMuted: true,
       photoUrl: photoUrl,
       termsAccepted: termsAccepted
@@ -428,6 +435,7 @@ io.on('connection', (socket) => {
         id, name: p.name, isOwner: p.isOwner,
         isBroadcasting: p.isBroadcasting,
         broadcastType:  p.broadcastType,
+        hasAudio:       !!p.hasAudio,
         hasMic:         p.hasMic,
         micMuted:       p.micMuted,
         photoUrl:       p.photoUrl || '',
@@ -439,7 +447,14 @@ io.on('connection', (socket) => {
       id: socket.id, name: userName, isOwner: joiningAsOwner, photoUrl, termsAccepted
     });
 
-    callback({ success: true, roomId, roomName: room.name, isOwner: joiningAsOwner, participants });
+    callback({
+      success: true,
+      roomId,
+      roomName: room.name,
+      hasPassword: room.hasPassword,
+      isOwner: joiningAsOwner,
+      participants
+    });
     broadcastRoomList();
     console.log(`[Sala] ${userName} entrou em ${roomId}`);
   });
@@ -466,11 +481,12 @@ io.on('connection', (socket) => {
   socket.on('stream-started', (data) => {
     const room = rooms.get(socket.roomId);
     if (!room) return;
-    const type = sanitizeStr((data || {}).type, 10);
+    const type = sanitizeStr((data || {}).type, 10) || 'screen';
+    const hasAudio = !!(data || {}).hasAudio;
     const p    = room.participants.get(socket.id);
-    if (p) { p.isBroadcasting = true; p.broadcastType = type; }
+    if (p) { p.isBroadcasting = true; p.broadcastType = type; p.hasAudio = hasAudio; }
     socket.to(socket.roomId).emit('stream-started', {
-      id: socket.id, name: p ? p.name : '?', type, hasAudio: !!(data || {}).hasAudio
+      id: socket.id, name: p ? p.name : '?', type, hasAudio
     });
   });
 
@@ -478,7 +494,7 @@ io.on('connection', (socket) => {
     const room = rooms.get(socket.roomId);
     if (!room) return;
     const p = room.participants.get(socket.id);
-    if (p) { p.isBroadcasting = false; p.broadcastType = null; }
+    if (p) { p.isBroadcasting = false; p.broadcastType = null; p.hasAudio = false; }
     socket.to(socket.roomId).emit('stream-stopped', { id: socket.id });
   });
 
@@ -486,7 +502,9 @@ io.on('connection', (socket) => {
     const room = rooms.get(socket.roomId);
     if (!room) return;
     const p = room.participants.get(socket.id);
-    if (p) { p.hasMic = !!(data || {}).hasMic; p.micMuted = !!(data || {}).micMuted; }
+    if (!p) return;
+    p.hasMic = !!(data || {}).hasMic;
+    p.micMuted = !!(data || {}).micMuted;
     socket.to(socket.roomId).emit('mic-update', {
       id: socket.id, hasMic: p.hasMic, micMuted: p.micMuted
     });
@@ -525,6 +543,13 @@ io.on('connection', (socket) => {
     }
   });
 
+  socket.on('request-stream', (data) => {
+    const targetId = sanitizeStr((data || {}).targetId, 30);
+    if (targetId && sameRoomAs(targetId)) {
+      io.to(targetId).emit('request-stream', { fromId: socket.id });
+    }
+  });
+
   socket.on('offer', (data) => {
     const targetId = sanitizeStr((data || {}).targetId, 30);
     if (targetId && (data || {}).sdp && sameRoomAs(targetId)) {
@@ -557,6 +582,38 @@ io.on('connection', (socket) => {
 });
 
 // ==================== ROTAS HTTP ====================
+
+app.get('/api/ice', (req, res) => {
+  const iceServers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' }
+  ];
+
+  // TURN customizado via variáveis de ambiente (opcional)
+  if (process.env.TURN_URL && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) {
+    iceServers.push({
+      urls: process.env.TURN_URL.split(',').map(s => s.trim()).filter(Boolean),
+      username: process.env.TURN_USERNAME,
+      credential: process.env.TURN_CREDENTIAL
+    });
+  } else {
+    iceServers.push({
+      urls: [
+        'turn:openrelay.metered.ca:80',
+        'turn:openrelay.metered.ca:443',
+        'turn:openrelay.metered.ca:443?transport=tcp',
+        'turns:openrelay.metered.ca:443'
+      ],
+      username: 'openrelayproject',
+      credential: 'openrelayproject'
+    });
+  }
+
+  res.json({ iceServers });
+});
 
 app.get('/health', (req, res) => {
   res.json({

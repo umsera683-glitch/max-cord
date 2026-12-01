@@ -431,6 +431,7 @@ html, body {
   color: var(--text-primary);
   overflow: hidden;
   overscroll-behavior: none;
+  touch-action: manipulation;
   -webkit-font-smoothing: antialiased;
   transition: background 0.3s, color 0.3s;
 }
@@ -548,14 +549,14 @@ button:active { opacity: 0.82; }
 
 /* ---- Card ---- */
 .card {
-  background: linear-gradient(160deg, rgba(18, 26, 52, 0.95) 0%, rgba(12, 16, 36, 0.92) 100%);
+  background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: 16px;
-  padding: 16px;
+  padding: 18px;
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   transition: border-color 0.2s, background 0.3s, box-shadow 0.2s;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.22);
 }
 
 .card:focus-within { border-color: var(--border-focus); }
@@ -746,11 +747,44 @@ button:active { opacity: 0.82; }
 /* utilitários */
 .w-full { width: 100%; }
 .flex-1 { flex: 1; }
+.mt-1   { margin-top: 4px; }
 .mt-3   { margin-top: 12px; }
 .mt-4   { margin-top: 16px; }
 .hidden { display: none !important; }
 .flex   { display: flex; }
+.justify-end { justify-content: flex-end; }
+.uppercase { text-transform: uppercase; }
 .cursor-pointer { cursor: pointer; }
+
+/* Password wrap + eye toggle */
+.password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.password-wrap .input-field {
+  padding-right: 40px;
+}
+.password-toggle {
+  position: absolute;
+  right: 8px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 15px;
+  padding: 6px;
+  border-radius: 8px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.15s, background 0.15s;
+}
+.password-toggle:hover,
+.password-toggle.active {
+  color: var(--accent-text);
+  background: var(--bg-hover);
+}
 
 /* ---- Salas disponíveis ---- */
 .rooms-list { display: flex; flex-direction: column; gap: 8px; min-height: 50px; }
@@ -763,7 +797,7 @@ button:active { opacity: 0.82; }
 .room-list-item {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 14px 16px;
-  background: linear-gradient(135deg, rgba(30, 40, 80, 0.55), rgba(15, 20, 45, 0.7));
+  background: var(--bg-surface2);
   border: 1px solid var(--border);
   border-radius: 14px; cursor: pointer;
   transition: border-color 0.2s, background 0.2s, transform 0.15s, box-shadow 0.2s;
@@ -771,8 +805,8 @@ button:active { opacity: 0.82; }
 
 .room-list-item:hover {
   border-color: var(--border-focus);
-  background: linear-gradient(135deg, rgba(50, 40, 100, 0.55), rgba(20, 30, 70, 0.75));
-  box-shadow: 0 0 0 1px rgba(99,102,241,0.25), 0 8px 24px rgba(0,0,0,0.35);
+  background: var(--bg-hover);
+  box-shadow: 0 0 0 1px var(--accent-glow), 0 8px 24px rgba(0,0,0,0.22);
   transform: translateY(-1px);
 }
 .room-list-item .room-info { flex: 1; min-width: 0; }
@@ -1058,7 +1092,10 @@ button:active { opacity: 0.82; }
   background: #000;
   transform: translateZ(0);
 }
-.stream-tile.type-camera video { object-fit: cover; }
+/* Câmera padrão sem zoom/corte; .fit-cover permite preencher quando o usuário quiser */
+.stream-tile.type-camera video { object-fit: contain; }
+.stream-tile.fit-cover video { object-fit: cover !important; }
+.stream-tile video.self-cam-mirror { transform: scaleX(-1) translateZ(0); }
 
 .stream-tile-label {
   position: absolute; bottom: 0; left: 0; right: 0;
@@ -1072,17 +1109,82 @@ button:active { opacity: 0.82; }
 .tile-name   { font-size: 12px; font-weight: 500; color: #fff; text-shadow: 0 1px 4px rgba(0,0,0,0.8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile-type-badge { margin-left: auto; font-size: 11px; opacity: 0.75; flex-shrink: 0; }
 
-.stream-tile::after {
-  content: '⛶';
-  position: absolute; top: 7px; right: 7px;
-  background: rgba(0,0,0,0.5); color: #fff;
-  width: 26px; height: 26px; border-radius: 7px;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 13px; opacity: 0;
-  transition: opacity 0.15s; pointer-events: none;
+/* Barra de ações do tile (ajuste/zoom, volume, PiP, tela cheia) */
+.tile-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 16;
+  display: flex;
+  gap: 5px;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.stream-tile:hover .tile-actions,
+.stream-tile:focus-within .tile-actions {
+  opacity: 1;
+}
+@media (hover: none), (max-width: 640px) {
+  .tile-actions { opacity: 0.92; }
+}
+.tile-act-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255,255,255,0.18);
+  background: rgba(8, 12, 24, 0.72);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: background 0.15s, border-color 0.15s, transform 0.12s;
+}
+.tile-act-btn:hover {
+  background: rgba(99, 102, 241, 0.75);
+  border-color: rgba(255,255,255,0.35);
+}
+.tile-act-btn.active {
+  background: var(--accent);
+  border-color: #fff;
 }
 
-.stream-tile:hover::after { opacity: 1; }
+/* Banner para desbloqueio de áudio bloqueado por autoplay */
+.audio-unlock-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+  color: #fff;
+  border: 1px solid rgba(255,255,255,0.28);
+  border-radius: 999px;
+  padding: 9px 18px;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 8px 28px rgba(0,0,0,0.45);
+  cursor: pointer;
+  white-space: nowrap;
+  animation: mutePromptIn 0.25s ease-out;
+}
+.audio-unlock-banner:hover { filter: brightness(1.08); }
+
+.btn-copy-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+@media (max-width: 480px) {
+  .btn-copy-label { display: none; }
+}
 
 .stream-tile.audio-only {
   background: linear-gradient(135deg, var(--bg-tile), var(--bg-root));
@@ -1752,9 +1854,9 @@ button:active { opacity: 0.82; }
 .tile-vol-badge {
   position: absolute;
   top: 8px;
-  right: 8px;
+  left: 8px;
   z-index: 15;
-  background: rgba(0,0,0,0.7);
+  background: rgba(0,0,0,0.72);
   color: #fff;
   font-size: 11px;
   font-weight: 600;
@@ -2088,8 +2190,8 @@ body {
 }
 
 .room-toolbar {
-  background: linear-gradient(180deg, rgba(10, 14, 28, 0.2), rgba(8, 12, 24, 0.98));
-  border-top: 1px solid rgba(120, 140, 255, 0.12);
+  background: var(--bg-toolbar);
+  border-top: 1px solid var(--border);
 }
 
 .toolbar-btn {
@@ -2106,12 +2208,12 @@ body {
 }
 
 .room-header {
-  background: linear-gradient(90deg, rgba(8,12,24,0.98), rgba(14,18,40,0.95));
-  border-bottom: 1px solid rgba(120, 140, 255, 0.1);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border);
 }
 
 /* =====================================================================
-   ARENA LAYOUT (estilo dashboard gamer / torneio)
+   ARENA LAYOUT (respeitando todos os temas!)
    ===================================================================== */
 
 .arena-layout.lobby-root {
@@ -2120,7 +2222,7 @@ body {
   min-height: 100vh;
   min-height: 100dvh;
   overflow: hidden;
-  background: #060a14;
+  background: var(--bg-root);
 }
 
 .arena-sidebar {
@@ -2128,11 +2230,12 @@ body {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: linear-gradient(180deg, #0b1224 0%, #080e1c 100%);
-  border-right: 1px solid rgba(120, 140, 255, 0.12);
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
   padding: 18px 14px;
   z-index: 20;
   overflow-y: auto;
+  transition: background 0.3s, border-color 0.3s;
 }
 
 .arena-brand {
@@ -2165,8 +2268,8 @@ body {
   gap: 10px;
   padding: 10px;
   border-radius: 14px;
-  background: rgba(255,255,255,0.04);
-  border: 1px solid rgba(120,140,255,0.1);
+  background: var(--bg-surface2);
+  border: 1px solid var(--border);
   margin-bottom: 16px;
 }
 .arena-user-avatar-wrap { flex-shrink: 0; }
@@ -2396,26 +2499,49 @@ body {
   width: 22px; text-align: center; opacity: 0.85;
 }
 .arena-nav-item:hover {
-  background: rgba(99,102,241,0.12);
-  color: #e0e7ff;
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 .arena-nav-item.active {
-  background: linear-gradient(135deg, rgba(99,102,241,0.35), rgba(168,85,247,0.25));
-  color: #fff;
-  box-shadow: 0 4px 16px rgba(99,102,241,0.25);
+  background: var(--bg-active);
+  color: var(--text-primary);
+  box-shadow: 0 4px 16px var(--accent-glow);
 }
 
-.arena-side-bottom { margin-top: auto; padding-top: 12px; }
-.arena-premium-card {
-  background: linear-gradient(145deg, rgba(99,102,241,0.25), rgba(168,85,247,0.15));
-  border: 1px solid rgba(129,140,248,0.3);
-  border-radius: 14px;
-  padding: 12px;
-  margin-bottom: 10px;
+.arena-side-bottom { margin-top: auto; padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+
+.server-status-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg-surface2);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
 }
-.arena-premium-card strong { display: block; font-size: 13px; margin-bottom: 4px; }
-.arena-premium-card p { margin: 0; font-size: 11px; color: var(--text-secondary); line-height: 1.4; }
-.arena-credit { font-size: 11px; text-align: center; opacity: 0.7; }
+.server-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+.server-status-pill.online .server-status-dot {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.7);
+}
+.server-status-pill.connecting .server-status-dot {
+  background: #f59e0b;
+  animation: pulseDot 1.2s ease-in-out infinite;
+}
+.server-status-pill.offline .server-status-dot {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+}
 
 .arena-main {
   flex: 1;
@@ -2424,9 +2550,10 @@ body {
   flex-direction: column;
   overflow: hidden;
   background:
-    radial-gradient(ellipse 80% 50% at 70% 0%, rgba(99,102,241,0.18), transparent 55%),
-    radial-gradient(ellipse 50% 40% at 10% 80%, rgba(168,85,247,0.12), transparent 50%),
-    #060a14;
+    radial-gradient(ellipse 80% 50% at 70% 0%, color-mix(in srgb, var(--orb1) 16%, transparent), transparent 55%),
+    radial-gradient(ellipse 50% 40% at 10% 80%, color-mix(in srgb, var(--orb2) 12%, transparent), transparent 50%),
+    var(--bg-root);
+  transition: background 0.3s;
 }
 
 .arena-topbar {
@@ -2539,10 +2666,10 @@ body {
 }
 
 .arena-card {
-  background: linear-gradient(160deg, rgba(18, 26, 52, 0.95) 0%, rgba(12, 16, 36, 0.92) 100%) !important;
-  border: 1px solid rgba(120, 140, 255, 0.14) !important;
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border) !important;
   border-radius: 16px !important;
-  box-shadow: 0 8px 32px rgba(0,0,0,0.35);
+  box-shadow: 0 8px 32px rgba(0,0,0,0.22);
 }
 
 .arena-action-grid {
@@ -2565,10 +2692,14 @@ body {
   align-items: stretch;
   gap: 10px;
   min-height: 110px;
-  background: linear-gradient(145deg, rgba(40, 35, 90, 0.55), rgba(15, 20, 45, 0.85));
-  border: 1px solid rgba(129,140,248,0.2);
+  background: var(--bg-surface2);
+  border: 1px solid var(--border);
   border-radius: 14px;
   padding: 14px;
+}
+.arena-rooms-grid .room-list-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-focus);
 }
 .arena-rooms-grid .room-list-item .room-join-btn {
   align-self: flex-end;
@@ -2663,8 +2794,19 @@ body {
 .arena-hero { display: none !important; }
 .arena-premium-card { display: none !important; }
 
+/* Light theme contrast polish */
+[data-theme="light"] .toast.success { color: #14532d; }
+[data-theme="light"] .toast.error   { color: #7f1d1d; }
+[data-theme="light"] .toast.info    { color: #1e3a8a; }
+[data-theme="light"] .privacy-already-accepted { color: #14532d; }
+[data-theme="light"] .quality-select option { background: #ffffff; color: #0f172a; }
+[data-theme="light"] .btn-secondary-solid { color: var(--accent-text); }
+
 .arena-scroll {
   padding-top: 20px;
+  max-width: 1120px;
+  width: 100%;
+  margin: 0 auto;
 }
 
 #profile-card.hidden {

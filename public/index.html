@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <!-- CSP: reforço no HTML (útil em hospedagem estática). O servidor Express/Helmet também envia CSP. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: mediastream:; font-src 'self' data:; style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com; script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.socket.io; connect-src 'self' https://max-cord.onrender.com wss://max-cord.onrender.com https://cdn.socket.io wss://cdn.socket.io https://stun.l.google.com https://stun1.l.google.com https://stun.cloudflare.com; worker-src 'self' blob:; upgrade-insecure-requests">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: mediastream:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://cdn.socket.io; connect-src 'self' https://max-cord.onrender.com wss://max-cord.onrender.com https://cdn.socket.io wss://cdn.socket.io https://stun.l.google.com https://stun1.l.google.com https://stun2.l.google.com https://stun3.l.google.com https://stun4.l.google.com https://stun.cloudflare.com; worker-src 'self' blob:; upgrade-insecure-requests">
 
   <!-- SEO / preview de link (WhatsApp, Discord, Telegram, etc.) -->
   <title>MaxCord — compartilhe sua tela pelo navegador</title>
@@ -41,7 +41,6 @@
   <link rel="apple-touch-icon" href="/logo.png">
   <link rel="manifest" href="/manifest.webmanifest">
 
-  <script src="https://cdn.tailwindcss.com"></script>
   <script>
     window.SOCKET_URL = /netlify\.app$/i.test(location.hostname)
       ? 'https://max-cord.onrender.com'
@@ -117,6 +116,10 @@
     </nav>
 
     <div class="arena-side-bottom">
+      <div id="server-status-pill" class="server-status-pill connecting" title="Status da conexão com o servidor">
+        <span class="server-status-dot"></span>
+        <span id="server-status-text">Conectando...</span>
+      </div>
       <div class="watermark-lobby arena-credit">
         <span class="watermark-logo">MaxCord</span>
         <span class="watermark-sep">·</span>
@@ -185,7 +188,10 @@
                 class="input-field flex-1 uppercase">
               <button id="generate-room-id" class="btn-generate" type="button">🎲</button>
             </div>
-            <input type="password" id="create-password" placeholder="Senha (opcional)" class="input-field">
+            <div class="password-wrap">
+              <input type="password" id="create-password" placeholder="Senha (opcional)" class="input-field">
+              <button type="button" class="password-toggle" data-target="create-password" aria-label="Mostrar senha" title="Mostrar/ocultar senha">👁</button>
+            </div>
             <button id="btn-create-room" class="btn-primary w-full" type="button">＋ Criar Sala</button>
           </div>
         </section>
@@ -201,7 +207,10 @@
             <input type="text" id="join-room-id" placeholder="ID da sala" maxlength="10"
               class="input-field uppercase">
             <div>
-              <input type="password" id="join-password" placeholder="Senha (se houver)" class="input-field">
+              <div class="password-wrap">
+                <input type="password" id="join-password" placeholder="Senha (se houver)" class="input-field">
+                <button type="button" class="password-toggle" data-target="join-password" aria-label="Mostrar senha" title="Mostrar/ocultar senha">👁</button>
+              </div>
               <div class="flex justify-end mt-1">
                 <button id="btn-forgot-password" type="button" class="btn-link hidden">Esqueci a senha</button>
               </div>
@@ -244,12 +253,15 @@
       </div>
     </div>
     <div class="room-header-right">
-      <div class="room-status-pill">
+      <button id="btn-copy-link" class="btn-ghost-sm btn-copy-link" type="button" title="Copiar link de convite da sala">
+        🔗 <span class="btn-copy-label">Link</span>
+      </button>
+      <div class="room-status-pill" title="Participantes na sala">
         <span class="status-dot"></span>
         <span id="participant-count">1</span>
       </div>
-      <div id="lock-badge" class="room-lock-badge hidden">🔒</div>
-      <button id="btn-delete-room" class="btn-danger-sm hidden">🗑</button>
+      <div id="lock-badge" class="room-lock-badge hidden" title="Sala protegida por senha">🔒</div>
+      <button id="btn-delete-room" class="btn-danger-sm hidden" title="Deletar sala">🗑</button>
       <button id="btn-theme-room" class="btn-icon-sm" title="Temas">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a10 10 0 0 1 0 20C7 22 2 17 2 12"/><circle cx="12" cy="12" r="3"/></svg>
       </button>
@@ -264,6 +276,9 @@
 
     <!-- Vídeos -->
     <main id="video-container" class="video-container">
+      <button type="button" id="audio-unlock-banner" class="audio-unlock-banner hidden">
+        🔇 Clique aqui para ativar o áudio da sala
+      </button>
       <div class="watermark-room">
         <span class="watermark-room-text">MaxCord · Exibido</span>
       </div>
@@ -323,11 +338,12 @@
         <svg class="tb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
         <span class="btn-label">Mic</span>
       </button>
-<!-- Qualidade da transmissão -->
-      <div class="quality-select-wrap hidden" id="quality-select-wrap" title="Qualidade da transmissão">
+      <!-- Qualidade da transmissão (sempre visível para tela e câmera) -->
+      <div class="quality-select-wrap" id="quality-select-wrap" title="Qualidade da transmissão (Tela e Câmera)">
         <svg class="tb-icon quality-select-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><polyline points="8 21 12 17 16 21"/></svg>
-        <select id="quality-select" class="quality-select">
-          <option value="high">Alta · 1080p</option>
+        <select id="quality-select" class="quality-select" aria-label="Qualidade da transmissão">
+          <option value="ultra">Ultra · 1080p60</option>
+          <option value="high" selected>Alta · 1080p</option>
           <option value="medium">Média · 720p</option>
           <option value="low">Baixa · 480p</option>
         </select>
@@ -641,13 +657,6 @@
 </div>
 
 <script src="/app.js"></script>
-<script>
-  if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
-    });
-  }
-</script>
 
 <script>
 (function () {
